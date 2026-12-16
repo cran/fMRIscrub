@@ -11,7 +11,7 @@
 #'  \eqn{\alpha}, \eqn{\beta} and \eqn{\gamma} are the rotational RPs;
 #'  and \eqn{\Delta x_i = x_{i-1} - x_i} (and similarly for the other RPs).
 #' 
-#' @param X An \eqn{N} by \eqn{6} matrix in which the first three columns represent the
+#' @param X An \eqn{N} by \eqn{6} numeric matrix (\eqn{N} timepoints) in which the first three columns represent the
 #'  translational RPs (\code{trans_units}), and the second three columns represent
 #'  the rotational RPs (\code{rot_units}). If \code{rot_units} measures an angle,
 #'  it will be converted to \code{trans_units} by measuring displacement on a 
@@ -19,7 +19,8 @@
 #'
 #'  Alternatively, this can be the file path to an \eqn{N} by \eqn{6} matrix which can be
 #'  read with \code{\link[utils]{read.table}} (fields separated by white-space; no
-#'  header).
+#'  header). If there are more than six columns, only the first six are used,
+#'  with a warning.
 #' @param trans_units \code{"mm"} for millimeters (default), \code{"cm"} 
 #'  for centimeters, or \code{"in"} for inches.
 #' @param rot_units \code{"deg"} for degrees (default), \code{"rad"} for radians,
@@ -34,7 +35,8 @@
 #'  If \code{rot_units} does not measure an angle, this argument is ignored.
 #' @param detrend Detrend each RP with the DCT before computing FD?
 #'  Default: \code{FALSE}. Can be a number of DCT bases to use, or \code{TRUE}
-#'  to use 4.
+#'  to use 4. \code{0} is the same as \code{FALSE}. See 
+#'  \code{\link[fMRItools]{dct_bases}}.
 #' @param TR_for_resp_filt Filter out the respiratory frequency? If so, provide
 #'  the temporal resolution (TR) in seconds, which is needed to calculate the
 #'  filter. Default: \code{NULL} (do not apply a filter).
@@ -45,27 +47,34 @@
 #'  respiratory frequency. They propose applying a notch filter to the RPs to 
 #'  remove variance within the frequency range of respiration; in particular, 
 #'  Fair et al. (2020) used a second-order IIR filter between 0.31 and 0.43 Hz. 
-#'  Here, we use a 0.31-0.43 Hz Chebyshev Type II stop-gap filter, with 20 dB 
-#'  stopband ripple, from the \code{gsignal} package.
+#'  Here, we use a 0.31-0.43 Hz Chebyshev Type II band-stop filter, with 20 dB 
+#'  stopband ripple, from the \code{gsignal} package. The filter can only be
+#'  used if the TR is less than 1.16 s: for a longer TR, 0.43 Hz is above the
+#'  highest frequency in the data (the Nyquist frequency), and an error will
+#'  occur.
 #' 
 #'  The filter will be applied after any detrending. If filtering, consider 
 #'  adjusting \code{cutoff} because the baseline FD value will be lowered. Pham 
-#'  (2023) used 0.2 mm.
+#'  et al. (2023) used 0.2 mm.
 #' @param lag The difference of indices between which to calculate change in
 #'  position. Default: \code{1} (the previous timepoint). Changing this
 #'  argument sets \eqn{\Delta x_i = x_{i-lag} - x_i} (and similarly for the 
-#'  other RPs).
-#' @param cutoff FD values higher than this will be flagged. Default: \code{.4}.
-#' @return A list with components
+#'  other RPs). Must be a whole number from 1 to \eqn{N-1}.
+#' @param cutoff FD values higher than this will be flagged. It is in the 
+#'  units of \code{trans_units}, like the FD values. Default: \code{.4}, 
+#'  which is meant for millimeters: change it if \code{trans_units} is not 
+#'  \code{"mm"} (e.g. \code{.04} for centimeters). Use \code{NULL} to not
+#'  flag outliers.
+#' @return A \code{"IDvols_FD"} object, i.e. a list with components
 #' \describe{
-#'  \item{measure}{A length \eqn{N} vector of FD values in \code{trans_units}.}
-#'  \item{measure_info}{"FD"}
-#'  \item{outlier_cutoff}{\code{cutoff}}
-#'  \item{outlier_flag}{A length-N logical vector, where \code{TRUE} indicates suspected outlier presence.}
+#'  \item{measure}{A length \eqn{N} vector of FD values in \code{trans_units}. The first \code{lag} values are zero.}
+#'  \item{measure_info}{\code{c(type="FD", units=trans_units)}}
+#'  \item{outlier_cutoff}{\code{cutoff}. Omitted if \code{cutoff} is \code{NULL}.}
+#'  \item{outlier_flag}{A length-N logical vector, where \code{TRUE} indicates suspected outlier presence. Omitted if \code{cutoff} is \code{NULL}.}
 #' }
 #'
 #' @importFrom utils read.table
-#' @importFrom fMRItools nuisance_regression dct_bases is_1
+#' @importFrom fMRItools nuisance_regression dct_bases is_1 is_posNum
 #' @export
 #' 
 #' @section References:
@@ -83,9 +92,12 @@ FD <- function(
   detrend=FALSE, TR_for_resp_filt=NULL,
   lag=1, cutoff=.4) {
 
-  if (is.character(X)) { X <- read.table(X) }
-  X <- as.matrix(X); stopifnot(is.matrix(X))
-  stopifnot(nrow(X) > 1); stopifnot(ncol(X) >= 6)
+  if (is.character(X) && length(X) == 1) { X <- read.table(X) }
+  X <- as.matrix(X)
+  if (!is.numeric(X)) { stop("`X` must be numeric.") }
+  if (anyNA(X)) { stop("`X` must not have `NA` or `NaN` values.") }
+  if (nrow(X) < 2) { stop("`X` must have at least two rows (timepoints).") }
+  if (ncol(X) < 6) { stop("`X` must have at least six columns (the RPs).") }
   if (ncol(X) > 6) { 
     warning(paste(
       "`X` has more than 6 columns.",
@@ -95,8 +107,27 @@ FD <- function(
     X <- X[,1:6]
   }
 
+  # Check the other arguments.
+  trans_units <- match.arg(trans_units, c("mm", "cm", "in"))
+  rot_units <- match.arg(rot_units, c("deg", "rad", "mm", "cm", "in"))
+  if (!is.null(brain_radius)) {
+    if (!is_posNum(brain_radius)) { stop("`brain_radius` must be a positive number.") }
+  }
+  if (!(is_1(lag, "numeric") && lag == round(lag) && lag >= 1 && lag < nrow(X))) {
+    stop("`lag` must be a whole number from 1 to `nrow(X) - 1`.")
+  }
+  if (isTRUE(detrend)) {
+    detrend <- 4
+  } else if (isFALSE(detrend) || identical(as.numeric(detrend), 0)) {
+    detrend <- 0
+  } else if (!(is_1(detrend, "numeric") && detrend == round(detrend) && detrend > 0)) {
+    stop("`detrend` must be `TRUE`, `FALSE`, or the number of DCT bases to use.")
+  }
+  if (!is.null(cutoff)) {
+    if (!is_1(cutoff, "numeric")) { stop("`cutoff` must be a number, or `NULL`.") }
+  }
+
   # Convert translational RPs to mm.
-  trans_units <- match.arg(trans_units, trans_units)
   X[,1:3] <- X[,1:3] * switch(trans_units, mm=1, cm=10, `in`=25.4)
 
   # Convert rotational RPs to mm.
@@ -108,15 +139,13 @@ FD <- function(
     brain_radius <- 50
   }
   # Convert.
-  rot_units <- match.arg(rot_units, rot_units)
   X[,4:6] <- X[,4:6] * switch(rot_units, 
     rad=brain_radius, deg=brain_radius*2*pi/360, 
     mm=1, cm=10, `in`=25.4
   )
 
   # Detrend if requested.
-  if (!isFALSE(detrend)) { 
-    if (isTRUE(detrend)) { detrend <- 4 }
+  if (detrend > 0) { 
     X <- nuisance_regression(X, cbind(1, dct_bases(nrow(X), detrend)))
   }
 
@@ -136,12 +165,20 @@ FD <- function(
     # so w = [0.31 Hz, 0.43 Hz] /(1/x/2 Hz).
     #    w = [0.31, 0.43] * x * 2.
     filt_w <- c(0.31, 0.43) * TR_for_resp_filt * 2
+    if (filt_w[2] >= 1) {
+      stop(
+        "The respiratory filter stops 0.31 to 0.43 Hz, but with a TR of ",
+        TR_for_resp_filt, " s the highest frequency in the data (Nyquist) is ",
+        round(1 / TR_for_resp_filt / 2, 3), " Hz. The filter can only be ",
+        "used if the TR is less than ", round(1 / 0.43 / 2, 2), " s."
+      )
+    }
 
     X <- gsignal::filtfilt(gsignal::cheby2(2, Rs=20, w=filt_w, type="stop"), X)
   }
 
   # Compute FD.
-  Xdiff <- apply(X, 2, diff, lag=lag)
+  Xdiff <- diff(X, lag=lag)
   FD <- c(rep(0, lag), rowSums(abs(Xdiff)))
 
   # Revert units to `trans_units`.
